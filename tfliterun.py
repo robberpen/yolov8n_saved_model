@@ -15,6 +15,12 @@ INPUT_SIZE = (320, 320)  # (W, H)
 CONF_THRES = 0.25
 IOU_THRES = 0.45
 CLASS_NAMES = [str(i) for i in range(80)]  # replace with real class names if needed
+if len(sys.argv) > 1:
+    TFLITE_PATH = sys.argv[1]
+    print(f"Using model: {TFLITE_PATH}")
+    if len(sys.argv) > 2:
+        IMG_PATH = sys.argv[2]
+        print(f"Using image: {IMG_PATH}")
 
 # -----------------------------
 # Optional: your postprocess hook
@@ -24,20 +30,173 @@ CLASS_NAMES = [str(i) for i in range(80)]  # replace with real class names if ne
 # -----------------------------
 def yolov8n_post(pred_f32, img_shape_hw, conf_thres=0.25, iou_thres=0.45):
     """
-    Minimal placeholder.
-    - pred_f32: (1,84,2100) float32 after dequantization
+    YOLOv8 post-processing implementation.
+    - pred_f32: (1,84,2100) or (1,5,2100) float32 after dequantization
     - img_shape_hw: (H, W) of the original image
     Return: list of detections [x1, y1, x2, y2, score, cls_id]
-    NOTE: Replace this with your own implementation that:
-      1) decodes DFL (4*reg_max distribution) -> box
-      2) applies sigmoid to class logits
-      3) performs NMS
-    Here we only raise to remind you to plug the real postprocessor.
     """
-    raise NotImplementedError(
-        "Please replace yolov8n_post() with your real YOLOv8 postprocess "
-        "(DFL decode + sigmoid + NMS)."
-    )
+    H0, W0 = img_shape_hw
+    INPUT_W, INPUT_H = 320, 320
+
+    # Calculate scaling factors from model input to original image
+    scale_x = W0 / INPUT_W
+    scale_y = H0 / INPUT_H
+
+    # Auto-detect tensor format based on shape
+    if pred_f32.shape[1] == 84:
+        # Format: (1, 84, 2100) = 4 bbox + 80 classes
+        return _process_multi_class(pred_f32, scale_x, scale_y, conf_thres, iou_thres)
+    elif pred_f32.shape[1] == 5:
+        # Format: (1, 5, 2100) = 4 bbox + 1 confidence
+        return _process_single_class(pred_f32, scale_x, scale_y, conf_thres, iou_thres)
+    else:
+        raise ValueError(f"Unsupported tensor shape: {pred_f32.shape}")
+
+
+def _process_multi_class(pred_f32, scale_x, scale_y, conf_thres, iou_thres):
+    """Process (1, 84, 2100) format: 4 bbox + 80 classes"""
+    # Extract components
+    boxes = pred_f32[0, :4, :]  # (4, 2100) - xywh format
+    class_scores = pred_f32[0, 4:, :]  # (80, 2100) - class probabilities
+
+    # Get max class score and class index for each detection
+    max_scores = np.max(class_scores, axis=0)  # (2100,)
+    class_ids = np.argmax(class_scores, axis=0)  # (2100,)
+
+    # Apply confidence threshold
+    valid_mask = max_scores > conf_thres
+    if not np.any(valid_mask):
+        return []
+
+    # Filter valid detections
+    boxes_valid = boxes[:, valid_mask]  # (4, N)
+    scores_valid = max_scores[valid_mask]  # (N,)
+    class_ids_valid = class_ids[valid_mask]  # (N,)
+
+    # Convert to detections format and apply coordinate scaling
+    detections = []
+    for i in range(boxes_valid.shape[1]):
+        cx, cy, w, h = boxes_valid[:, i]
+        score = scores_valid[i]
+        cls_id = class_ids_valid[i]
+
+        # Convert xywh to xyxy and scale to original image dimensions
+        x1, y1, x2, y2 = _xywh_to_xyxy_scaled(cx, cy, w, h, scale_x, scale_y)
+        detections.append([x1, y1, x2, y2, score, cls_id])
+
+    # Apply NMS
+    return _simple_nms(detections, iou_thres)
+
+
+def _process_single_class(pred_f32, scale_x, scale_y, conf_thres, iou_thres):
+    """Process (1, 5, 2100) format: 4 bbox + 1 confidence"""
+    # Extract components
+    boxes = pred_f32[0, :4, :]  # (4, 2100) - xywh format
+    confidences = pred_f32[0, 4, :]  # (2100,) - confidence scores
+
+    # Apply confidence threshold
+    valid_mask = confidences > conf_thres
+    if not np.any(valid_mask):
+        return []
+
+    # Filter valid detections
+    boxes_valid = boxes[:, valid_mask]  # (4, N)
+    scores_valid = confidences[valid_mask]  # (N,)
+
+    # Convert to detections format and apply coordinate scaling
+    detections = []
+    for i in range(boxes_valid.shape[1]):
+        cx, cy, w, h = boxes_valid[:, i]
+        score = scores_valid[i]
+        cls_id = 0  # Single class (face detection)
+
+        # Convert xywh to xyxy and scale to original image dimensions
+        x1, y1, x2, y2 = _xywh_to_xyxy_scaled(cx, cy, w, h, scale_x, scale_y)
+        detections.append([x1, y1, x2, y2, score, cls_id])
+
+    # Apply NMS
+    return _simple_nms(detections, iou_thres)
+
+def _xywh_to_xyxy_scaled(cx, cy, w, h, scale_x, scale_y):
+    """
+    Convert xywh (center format) to xyxy (corner format) and scale to original image dimensions.
+    - cx, cy: center coordinates (normalized [0,1])
+    - w, h: width, height (normalized [0,1])
+    - scale_x, scale_y: scaling factors to original image
+    """
+    # First convert normalized coordinates to model input coordinates (320x320)
+    INPUT_SIZE = 320
+    cx_model = cx * INPUT_SIZE
+    cy_model = cy * INPUT_SIZE
+    w_model = w * INPUT_SIZE
+    h_model = h * INPUT_SIZE
+
+    # Convert center + width/height to corner coordinates in model space
+    x1_model = cx_model - w_model / 2
+    y1_model = cy_model - h_model / 2
+    x2_model = cx_model + w_model / 2
+    y2_model = cy_model + h_model / 2
+
+    # Scale to original image dimensions
+    x1 = x1_model * scale_x
+    y1 = y1_model * scale_y
+    x2 = x2_model * scale_x
+    y2 = y2_model * scale_y
+
+    return x1, y1, x2, y2
+
+
+def _calculate_iou(box1, box2):
+    """Calculate IoU between two boxes [x1, y1, x2, y2, score, cls_id]"""
+    x1_1, y1_1, x2_1, y2_1 = box1[:4]
+    x1_2, y1_2, x2_2, y2_2 = box2[:4]
+
+    # Calculate intersection
+    x1_i = max(x1_1, x1_2)
+    y1_i = max(y1_1, y1_2)
+    x2_i = min(x2_1, x2_2)
+    y2_i = min(y2_1, y2_2)
+
+    if x2_i <= x1_i or y2_i <= y1_i:
+        return 0.0
+
+    # Intersection area
+    intersection = (x2_i - x1_i) * (y2_i - y1_i)
+
+    # Union area
+    area1 = (x2_1 - x1_1) * (y2_1 - y1_1)
+    area2 = (x2_2 - x1_2) * (y2_2 - y1_2)
+    union = area1 + area2 - intersection
+
+    return intersection / union if union > 0 else 0.0
+
+
+def _simple_nms(detections, iou_thres):
+    """
+    Simple Non-Maximum Suppression implementation.
+    - detections: list of [x1, y1, x2, y2, score, cls_id]
+    - iou_thres: IoU threshold for suppression
+    """
+    if not detections:
+        return []
+
+    # Sort by confidence score (descending)
+    detections = sorted(detections, key=lambda x: x[4], reverse=True)
+
+    keep = []
+    while detections:
+        # Take the detection with highest confidence
+        current = detections.pop(0)
+        keep.append(current)
+
+        # Remove detections with high IoU overlap
+        detections = [
+            det for det in detections
+            if _calculate_iou(current, det) < iou_thres
+        ]
+
+    return keep
+
 
 # -----------------------------
 # Utilities
@@ -59,6 +218,7 @@ def letterbox_resize(image_bgr, new_shape=(320, 320), color=(114,114,114)):
 
 def quantize_to_int8(x_float, scale, zp):
     """Quantize float32 -> int8 with given scale/zero_point."""
+    pprint(f"Quantize: scale={scale}, zero_point={zp}")
     q = np.round(x_float / scale + zp).astype(np.int32)
     q = np.clip(q, -128, 127).astype(np.int8)
     return q
@@ -95,9 +255,9 @@ def ensure_nhwc_int8(img_bgr, input_size, input_details):
     if scale == 0:
         # Safety check: some models may report (0,0) if not quantized
         raise RuntimeError("Input quantization scale is 0; model may not be fully int8.")
-
+    
     # Quantize to int8
-    x_q = quantize_to_int8(x, scale, zp)
+    x_q = quantize_to_int8(x/255, scale, zp)
     x_q = np.expand_dims(x_q, axis=0)  # (1,H,W,3)
     return x_q
 
@@ -148,11 +308,52 @@ for od in output_details:
         y = y.astype(np.float32)
     print(f'Output shape: {y.shape}, dtype: {y.dtype}, quant: {od["quantization"]}')    
     pprint(f'cls >0: {np.where(y[0,4:, :]>0.0)}')
+
+    # Debug: print some raw coordinate values for high-confidence detections
+    if y.shape[1] >= 5:
+        conf_scores = y[0, 4, :]
+        high_conf_indices = np.where(conf_scores > 0.5)[0]
+        print(f"High confidence detections (conf > 0.5):")
+        for i in high_conf_indices[:5]:  # Show first 5 high-confidence detections
+            print(f"  Detection {i}: x={y[0,0,i]:.4f}, y={y[0,1,i]:.4f}, w={y[0,2,i]:.4f}, h={y[0,3,i]:.4f}, conf={y[0,4,i]:.4f}")
+
     preds.append(y)
-#pprint(f'bbox y: {y[0,:4, :10]}')
-#pprint(f'cls y: {y[0,4:, 6:10]}')
-cl = y[0,4:, :]
-lz = np.where(y[0,4:, :] > 0)
-pprint(cl[lz])
-sys.exit(0)
-# If multiple outputs, try to find one with (1,84,2100)
+
+# If multiple outputs, try to find one with (1,84,2100) or (1,5,2100)
+if len(preds) == 1:
+    pred_tensor = preds[0]
+else:
+    # Find the main output tensor (look for shape with 84 or 5 in second dimension)
+    pred_tensor = None
+    for pred in preds:
+        if len(pred.shape) == 3 and pred.shape[1] in [84, 5]:
+            pred_tensor = pred
+            break
+    if pred_tensor is None:
+        raise RuntimeError(f"Could not find suitable output tensor. Available shapes: {[p.shape for p in preds]}")
+
+print(f"Using prediction tensor with shape: {pred_tensor.shape}")
+
+# Run YOLOv8 post-processing
+detections = yolov8n_post(pred_tensor, (H0, W0), conf_thres=CONF_THRES, iou_thres=IOU_THRES)
+
+print(f"Found {len(detections)} detections:")
+for i, det in enumerate(detections):
+    x1, y1, x2, y2, score, cls_id = det
+    print(f"  Detection {i+1}: bbox=({x1:.1f}, {y1:.1f}, {x2:.1f}, {y2:.1f}), score={score:.4f}, class={int(cls_id)}")
+
+# Convert to numpy array for verification
+if detections:
+    result_array = np.array(detections)
+    print(f"\nResult array shape: {result_array.shape}")
+    print("Result array:")
+    print(result_array)
+else:
+    print("No detections found.")
+
+# Draw and save result
+if detections:
+    img_result = draw_detections(img_bgr_src.copy(), detections, CLASS_NAMES)
+    output_path = IMG_PATH.replace('.', '_result.')
+    cv2.imwrite(output_path, img_result)
+    print(f"Result saved to: {output_path}")
