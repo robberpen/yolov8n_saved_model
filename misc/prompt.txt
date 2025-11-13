@@ -1,0 +1,56 @@
+Edit @tfliterun.py, The tensorflow-lite ouput variables `preds` is inference output tensor and already dequantize
+your job is to implement Yolov8 post process.
+1. Reference @../.venv/lib/python3.10/site-packages/ultralytics/nn/autobackend.py
+autobackend method foward() Line:788, rescale/unnormlize width, height in output tensor. (~ Line 803:804)
+2. Reference @../.venv/lib/python3.10/site-packages/ultralytics/utils/nms.py
+functions
+- non_max_suppression()
+- nms()
+- xywh2xyxy() @../.venv/lib/python3.10/site-packages/ultralytics/utils/ops.py
+
+Only consider predict object detection task. no consider segment, pose
+The output tensor shape should be (1, 5, 2100) or (1, 84, 2100)
+multi_label is False
+
+Verify cmmand and arguments by
+>  python ./tfliterun.py ./yolov8n-face_full_integer_quant.tflite
+
+Your target output tensor should be shape of (2,6) where value approximately to
+```
+tensor([[250.2213,  80.0397, 303.0630, 165.5190,   0.8062,   0.0000],
+        [ 12.4334,  56.7272,  80.8168, 160.8565,   0.8062,   0.0000]])
+```
+
+[[0.08256525 0.34968811 0.50024825 1.0102101  0.80622536 0.        ]
+ [1.56388295 0.50024825 1.89414394 1.03449398 0.80622536 0.        ]]
+
+Do not proceed. Share your plan or to-do list first, and ask me if anything is unclear.`
+$ python3 ./tfliterun.py ./yolov8n-face_full_integer_quant.tflite
+Using model: ./yolov8n-face_full_integer_quant.tflite
+'Quantize: scale=0.003921568859368563, zero_point=-128'
+Output tensors: 1
+Output shape: (1, 5, 2100), dtype: float32, quant: (0.0048567792400717735, -128)
+('cls >0: (array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, '
+ '0, 0,\n'
+ '       0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), '
+ 'array([  25,   26,   65,   66,  105,  106,  668,  674,  708, 1605, 1612,\n'
+ '       1613, 1632, 1633, 1700, 1702, 1703, 1722, 1723, 1724, 1736, 1737,\n'
+ '       1741, 1742, 1743, 1744, 1756, 1757, 1758, 1762, 1763, 1764, 1776,\n'
+ '       1777, 1778, 1796, 1797, 2025, 2034, 2035, 2044, 2045, 2054, 2055]))')
+High confidence detections (conf > 0.5):
+  Detection 1703: x=0.1457, y=0.3400, w=0.2186, h=0.3254, conf=0.7771
+  Detection 1722: x=0.1457, y=0.3400, w=0.2088, h=0.3254, conf=0.7771
+  Detection 1723: x=0.1457, y=0.3400, w=0.2088, h=0.3303, conf=0.8062
+  Detection 1724: x=0.1457, y=0.3400, w=0.2186, h=0.3303, conf=0.7771
+  Detection 1736: x=0.8645, y=0.3837, w=0.1651, h=0.2623, conf=0.7771
+Using prediction tensor with shape: (1, 5, 2100)
+Found 2 detections:
+  Detection 1: bbox=(0.1, 0.3, 0.5, 1.0), score=0.8062, class=0
+  Detection 2: bbox=(1.6, 0.5, 1.9, 1.0), score=0.8062, class=0
+
+Result array shape: (2, 6)
+Result array:
+[[0.08256525 0.34968811 0.50024825 1.0102101  0.80622536 0.        ]
+ [1.56388295 0.50024825 1.89414394 1.03449398 0.80622536 0.        ]]
+Result saved to: face-640x640_result.bmp
+

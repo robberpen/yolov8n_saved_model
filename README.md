@@ -69,3 +69,9 @@ Result array:
 Result saved to: face-640x640_result.bmp
 
 ```
+
+# Files
+
+yolo.py		- VSC debug purpose.
+misc		- history and log
+tfliterun.py	- inferecnce utils.
